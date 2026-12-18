@@ -37,7 +37,7 @@ button.link.del{color:var(--bad)}
 .item{display:grid;grid-template-columns:4px 1fr auto auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .item .rule{align-self:stretch;border-radius:2px}
 .item .d{font-weight:500}.item .m{color:var(--mute);font-size:13px}
-.amt{font-weight:600;text-align:right}.amt.hi{color:var(--bad)}
+.amt{font-weight:600;text-align:right;min-width:72px}.amt small{display:block;font-weight:400;color:var(--mute);font-size:12px}.item .bar{max-width:240px}.amt.hi{color:var(--bad)}
 .empty{color:var(--mute);padding:24px 0;text-align:center}
 @media(prefers-reduced-motion:no-preference){button{transition:opacity .15s}button:hover{opacity:.85}}
 </style>
@@ -74,9 +74,8 @@ button.link.del{color:var(--bad)}
         <div class="row"><button id="save">Add expense</button><button type="button" class="ghost" id="cancel" hidden>Cancel</button></div>
       </form>
     </div>
-    <div class="panel" style="margin-top:16px"><h2>Where it went</h2><div id="cats"></div></div>
   </aside>
-  <section class="panel"><h2>Expenses</h2><div id="list"></div></section>
+  <section class="panel"><h2>Expenses <small style="font-weight:400;color:var(--mute)">(% = share of the total above)</small></h2><div id="list"></div></section>
 </div>
 </main>
 
@@ -143,20 +142,13 @@ function filtered(){
 
 function render(){
   const rows = filtered();
-  const total = rows.reduce((s,e)=>s+e.amount,0);
+  const total = rows.reduce((s,e)=>s+e.amount,0), pc = e => e.amount/total*100;
   $("#periodLabel").textContent = $("#month").value ? "Total for "+$("#month").value : "Total, all time";
   $("#total").textContent = fmt(total); $("#count").textContent = rows.length;
   let hi=null, lo=null;
   rows.forEach(e=>{ if(!hi||e.amount>hi.amount) hi=e; if(!lo||e.amount<lo.amount) lo=e; });
   $("#hi").textContent = hi ? fmt(hi.amount)+" ("+hi.description+")" : "-";
   $("#lo").textContent = lo ? fmt(lo.amount)+" ("+lo.description+")" : "-";
-
-  const by={}; rows.forEach(e=>by[e.category]=(by[e.category]||0)+e.amount);
-  const cats=Object.entries(by).sort((a,b)=>b[1]-a[1]);
-  $("#cats").innerHTML = cats.length ? cats.map(([c,a])=>
-    `<div class="cat"><div class="top"><span>${esc(c)}</span><span>${fmt(a)} (${(a/total*100).toFixed(0)}%)</span></div>
-     <div class="bar"><i style="width:${a/total*100}%;background:${colorFor(c)}"></i></div></div>`).join("")
-    : '<p class="empty">No spending in this view.</p>';
 
   const days={}; rows.forEach(e=>(days[e.date]=days[e.date]||[]).push(e));
   const keys=Object.keys(days).sort().reverse();
@@ -165,8 +157,8 @@ function render(){
     return `<div class="day"><span>${d}</span><span>${fmt(dayTotal)}</span></div>`+
       days[d].sort((a,b)=>b.id-a.id).map(e=>`
       <div class="item"><span class="rule" style="background:${colorFor(e.category)}"></span>
-        <div><div class="d">${esc(e.description)}</div><div class="m">${esc(e.category)}</div></div>
-        <div class="amt ${hi&&e.id===hi.id?"hi":""}">${fmt(e.amount)}</div>
+        <div><div class="d">${esc(e.description)}</div><div class="m">${esc(e.category)}</div><div class="bar"><i style="width:${Math.max(1,pc(e))}%;background:${colorFor(e.category)}"></i></div></div>
+        <div class="amt ${hi&&e.id===hi.id?"hi":""}">${fmt(e.amount)}<small>${pc(e).toFixed(1)}%</small></div>
         <div><button class="link" data-edit="${e.id}">Edit</button><button class="link del" data-del="${e.id}">Delete</button></div>
       </div>`).join("");
   }).join("") : '<p class="empty">Nothing here yet. Add your first expense on the left.</p>';
@@ -214,39 +206,52 @@ function makePdf(pages){
 }
 
 function buildPdf(rows,label,generated){
-  const H=842, L=40, R=555, pages=[]; let ops=[], y=0, header=null;
-  const txt=(x,yy,s,size=10,bold=false,right=false)=>{
-    if(right) x-=numW(s)*size;
-    ops.push(`BT /${bold?"F2":"F1"} ${size} Tf ${x.toFixed(1)} ${yy} Td (${pdfEsc(s)}) Tj ET`);
+  const H=842, L=40, R=555, INK="0.08 0.13 0.17", WHITE="1 1 1", ACC="0.12 0.31 0.47", RED="0.70 0.15 0.12", MUTE="0.38 0.42 0.47";
+  const pages=[]; let ops=[], y=0, header=null;
+  const txt=(x,yy,s,size=10,bold=false,right=false,col=INK)=>{
+    if(right) x-=numW(s)*size;   // right-align is only used for numbers
+    ops.push(`${col} rg BT /${bold?"F2":"F1"} ${size} Tf ${x.toFixed(1)} ${yy} Td (${pdfEsc(s)}) Tj ET`);
   };
-  const rule=yy=>ops.push(`0.5 w ${L} ${yy} m ${R} ${yy} l S`);
+  const rect=(x,yy,w,h,col)=>ops.push(`${col} rg ${x} ${yy} ${w.toFixed(1)} ${h} re f`);
   const cut=(s,n)=>s.length>n?s.slice(0,n-3)+"...":s;
   const newPage=()=>{ if(ops.length) pages.push(ops); ops=[]; y=H-50; if(header) header(); };
   const room=()=>{ if(y<60) newPage(); };
 
-  const total=rows.reduce((s,e)=>s+e.amount,0), by={};
-  rows.forEach(e=>by[e.category]=(by[e.category]||0)+e.amount);
+  const total=rows.reduce((s,e)=>s+e.amount,0);
+  const hi=rows.reduce((m,e)=>e.amount>m.amount?e:m,rows[0]);
+  const maxPct=hi.amount/total*100;
 
   newPage();
-  txt(L,y,"Spending Ledger",20,true); y-=22;
-  txt(L,y,`${label}  |  Generated ${generated}`); y-=18;
-  txt(L,y,`Total: ${pdfFmt(total)}    Expenses: ${rows.length}`,12,true); y-=30;
+  rect(0,H-90,595,90,ACC);
+  txt(L,H-48,"Spending Ledger",22,true,false,WHITE);
+  txt(L,H-70,`${label}   |   Generated ${generated}`,10,false,false,WHITE);
+  y=H-135;
 
-  txt(L,y,"By category",12,true); y-=16;
-  header=null;
-  Object.entries(by).sort((a,b)=>b[1]-a[1]).forEach(([c,a])=>{
-    room(); txt(L,y,cut(c,24)); txt(300,y,pdfFmt(a),10,false,true); txt(R,y,(a/total*100).toFixed(1)+"%",10,false,true); y-=14;
-  });
+  [["Total spent",pdfFmt(total),""],["Number of expenses",String(rows.length),""],["Highest expense",pdfFmt(hi.amount),cut(hi.description,28)]]
+   .forEach(([k,v,sub],i)=>{ const x=L+i*175;
+     rect(x,y-40,165,54,"0.93 0.95 0.97");
+     txt(x+10,y+2,k,9,false,false,MUTE); txt(x+10,y-18,v,16,true); if(sub) txt(x+10,y-33,sub,8,false,false,MUTE); });
+  y-=70;
+  txt(L,y,"Share = the part of your total spending that one expense takes. The longest bar is the biggest expense.",9,false,false,MUTE);
+  y-=26;
 
-  y-=14; room(); txt(L,y,"All expenses",12,true); y-=18;
-  header=()=>{ txt(L,y,"Date",10,true); txt(115,y,"Category",10,true); txt(200,y,"Description",10,true); txt(R,y,"Amount",10,true,false);
-               rule(y-4); y-=18; };
+  header=()=>{ rect(L,y-5,R-L,18,ACC);
+    txt(L+6,y,"Date",9,true,false,WHITE); txt(110,y,"Category",9,true,false,WHITE); txt(190,y,"Description",9,true,false,WHITE);
+    txt(392,y,"Amount",9,true,false,WHITE); txt(448,y,"Share of total",9,true,false,WHITE); y-=20; };
   header();
-  rows.forEach(e=>{
-    room(); txt(L,y,e.date); txt(115,y,cut(e.category,14)); txt(200,y,cut(e.description,44)); txt(R,y,pdfFmt(e.amount),10,false,true); y-=14;
+  rows.forEach((e,i)=>{
+    room();
+    const pct=e.amount/total*100, top=e===hi;
+    if(i%2) rect(L,y-4,R-L,14,"0.96 0.97 0.98");
+    txt(L+6,y,e.date,9); txt(110,y,cut(e.category,13),9,false,false,MUTE); txt(190,y,cut(e.description,36),9);
+    txt(430,y,pdfFmt(e.amount),9,top,true,top?RED:INK);
+    rect(448,y-1,Math.max(1,pct/maxPct*52),7,ACC); txt(R-4,y,pct.toFixed(1)+"%",9,false,true);
+    y-=14;
   });
   pages.push(ops);
-  return makePdf(pages.map((p,i)=>p.concat(`BT /F1 8 Tf ${R-50} 25 Td (Page ${i+1} of ${pages.length}) Tj ET`).join("\n")));
+  return makePdf(pages.map((p,i)=>p.concat(
+    `${MUTE} rg BT /F1 8 Tf ${L} 25 Td (Spending Ledger) Tj ET`,
+    `${MUTE} rg BT /F1 8 Tf ${R-50} 25 Td (Page ${i+1} of ${pages.length}) Tj ET`).join("\n")));
 }
 
 function downloadPdf(bytes,name){
