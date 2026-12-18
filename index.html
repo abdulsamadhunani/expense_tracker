@@ -39,6 +39,11 @@ button.link.del{color:var(--bad)}
 .item .d{font-weight:500}.item .m{color:var(--mute);font-size:13px}
 .amt{font-weight:600;text-align:right}.amt.hi{color:var(--bad)}
 .empty{color:var(--mute);padding:24px 0;text-align:center}
+#report{display:none}
+#report h1{font-size:24px}#report table{width:100%;border-collapse:collapse;margin:10px 0 18px;font-size:12px}
+#report th,#report td{text-align:left;padding:5px 6px;border-bottom:1px solid #bbb}#report .n{text-align:right}
+#report h2{font-size:14px;margin:18px 0 0}
+@media print{body{background:#fff;color:#000}main{display:none}#report{display:block}@page{margin:16mm}}
 @media(prefers-reduced-motion:no-preference){button{transition:opacity .15s}button:hover{opacity:.85}}
 </style>
 </head>
@@ -48,6 +53,7 @@ button.link.del{color:var(--bad)}
   <h1>Spending Ledger</h1>
   <div class="filters">
     <select id="month" aria-label="Month"></select>
+    <button class="ghost" id="pdf" type="button">Save as PDF</button>
     <input id="q" type="search" placeholder="Search description or category" aria-label="Search">
   </div>
 </header>
@@ -66,6 +72,7 @@ button.link.del{color:var(--bad)}
       <form id="f">
         <label>Amount<input id="amount" inputmode="decimal" autocomplete="off" required></label>
         <label>Category<select id="category"></select></label>
+        <input id="newCat" maxlength="20" placeholder="New category name" aria-label="New category name" hidden>
         <label>Description<input id="desc" maxlength="60" autocomplete="off" required></label>
         <label>Date<input id="date" type="date" required></label>
         <p id="err" role="alert"></p>
@@ -77,10 +84,19 @@ button.link.del{color:var(--bad)}
   <section class="panel"><h2>Expenses</h2><div id="list"></div></section>
 </div>
 </main>
+<div id="report"></div>
 
 <script>
 const $ = s => document.querySelector(s);
-const CATS = ["food","transport","bills","shopping","health","other"];
+const DEFAULT_CATS = ["food","transport","bills","shopping","health","other"];
+const allCats = () => [...new Set([...DEFAULT_CATS, ...items.map(e=>e.category)])];
+const colorFor = c => { if(DEFAULT_CATS.includes(c)) return `var(--c-${c})`; let h=0; for(const ch of c) h=(h*31+ch.charCodeAt(0))%360; return `hsl(${h},45%,42%)`; };
+function populateCats(){
+  const s=$("#category"), keep=s.value;
+  s.innerHTML = allCats().map(c=>`<option value="${esc(c)}">${esc(c)}</option>`).join("")+'<option value="__new__">+ New category…</option>';
+  if([...s.options].some(o=>o.value===keep)) s.value=keep;
+  $("#newCat").hidden=true; $("#newCat").value="";
+}
 const fmt = n => n.toLocaleString(undefined,{minimumFractionDigits:2,maximumFractionDigits:2});
 const esc = s => s.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const today = () => { const d=new Date(); return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0"); };
@@ -88,7 +104,7 @@ let items = [], editId = null;
 
 function validate(e){
   if(!(e.amount>0 && e.amount<=1e9)) return "Amount must be a number greater than 0.";
-  if(!e.category) return "Pick a category.";
+  if(!/^[a-z0-9 &-]{1,20}$/.test(e.category)) return "Category: 1-20 letters, numbers, spaces, & or -.";
   if(!e.description.trim()) return "Add a short description.";
   if(!/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return "Enter a valid date.";
   return null;
@@ -145,7 +161,7 @@ function render(){
   const cats=Object.entries(by).sort((a,b)=>b[1]-a[1]);
   $("#cats").innerHTML = cats.length ? cats.map(([c,a])=>
     `<div class="cat"><div class="top"><span>${esc(c)}</span><span>${fmt(a)} (${(a/total*100).toFixed(0)}%)</span></div>
-     <div class="bar"><i style="width:${a/total*100}%;background:var(--c-${CATS.includes(c)?c:"other"})"></i></div></div>`).join("")
+     <div class="bar"><i style="width:${a/total*100}%;background:${colorFor(c)}"></i></div></div>`).join("")
     : '<p class="empty">No spending in this view.</p>';
 
   const days={}; rows.forEach(e=>(days[e.date]=days[e.date]||[]).push(e));
@@ -154,7 +170,7 @@ function render(){
     const dayTotal=days[d].reduce((s,e)=>s+e.amount,0);
     return `<div class="day"><span>${d}</span><span>${fmt(dayTotal)}</span></div>`+
       days[d].sort((a,b)=>b.id-a.id).map(e=>`
-      <div class="item"><span class="rule" style="background:var(--c-${CATS.includes(e.category)?e.category:"other"})"></span>
+      <div class="item"><span class="rule" style="background:${colorFor(e.category)}"></span>
         <div><div class="d">${esc(e.description)}</div><div class="m">${esc(e.category)}</div></div>
         <div class="amt ${hi&&e.id===hi.id?"hi":""}">${fmt(e.amount)}</div>
         <div><button class="link" data-edit="${e.id}">Edit</button><button class="link del" data-del="${e.id}">Delete</button></div>
@@ -170,20 +186,35 @@ function fillMonths(){
 }
 
 function resetForm(){
-  editId=null; $("#f").reset(); $("#date").value=today();
+  editId=null; $("#f").reset(); populateCats(); $("#date").value=today();
   $("#formTitle").textContent="Add expense"; $("#save").textContent="Add expense"; $("#cancel").hidden=true; $("#err").textContent="";
 }
 
-$("#category").innerHTML = CATS.map(c=>`<option>${c}</option>`).join("");
+$("#category").onchange = () => { const n=$("#category").value==="__new__"; $("#newCat").hidden=!n; if(n) $("#newCat").focus(); };
+
+$("#pdf").onclick = () => {
+  const rows = filtered().sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id);
+  if(!rows.length){ alert("Nothing to export in this view."); return; }
+  const total = rows.reduce((s,e)=>s+e.amount,0), by={};
+  rows.forEach(e=>by[e.category]=(by[e.category]||0)+e.amount);
+  $("#report").innerHTML = `<h1>Spending Ledger</h1>
+    <p>${$("#month").value?"Month: "+$("#month").value:"All time"}${$("#q").value.trim()?" | Search: "+esc($("#q").value.trim()):""} | Generated ${today()}<br>
+    <strong>Total: ${fmt(total)}</strong> across ${rows.length} expenses</p>
+    <h2>By category</h2><table><tr><th>Category</th><th class="n">Amount</th><th class="n">Share</th></tr>${
+      Object.entries(by).sort((a,b)=>b[1]-a[1]).map(([c,a])=>`<tr><td>${esc(c)}</td><td class="n">${fmt(a)}</td><td class="n">${(a/total*100).toFixed(1)}%</td></tr>`).join("")}</table>
+    <h2>All expenses</h2><table><tr><th>Date</th><th>Category</th><th>Description</th><th class="n">Amount</th></tr>${
+      rows.map(e=>`<tr><td>${e.date}</td><td>${esc(e.category)}</td><td>${esc(e.description)}</td><td class="n">${fmt(e.amount)}</td></tr>`).join("")}</table>`;
+  window.print();
+};
 
 $("#f").addEventListener("submit", async ev=>{
   ev.preventDefault();
   const e={amount:Math.round(parseFloat($("#amount").value.replace(/,/g,""))*100)/100,
-           category:$("#category").value, description:$("#desc").value.trim(), date:$("#date").value};
+           category:($("#category").value==="__new__"?$("#newCat").value:$("#category").value).trim().toLowerCase(), description:$("#desc").value.trim(), date:$("#date").value};
   const err=validate(e); if(err){ $("#err").textContent=err; return; }
   try{ editId ? await Store.update(editId,e) : await Store.add(e); }
   catch(x){ $("#err").textContent=x.message; return; }
-  resetForm(); fillMonths(); render();
+  resetForm(); populateCats(); fillMonths(); render();
 });
 
 $("#cancel").onclick = resetForm;
@@ -192,7 +223,7 @@ $("#month").onchange = $("#q").oninput = render;
 $("#list").addEventListener("click", async ev=>{
   const ed=ev.target.dataset.edit, del=ev.target.dataset.del;
   if(ed){
-    const e=items.find(x=>x.id==ed); editId=e.id;
+    const e=items.find(x=>x.id==ed); editId=e.id; populateCats();
     $("#amount").value=e.amount; $("#category").value=e.category; $("#desc").value=e.description; $("#date").value=e.date;
     $("#formTitle").textContent="Edit expense"; $("#save").textContent="Save changes"; $("#cancel").hidden=false;
     $("#amount").focus(); window.scrollTo({top:0,behavior:"smooth"});
