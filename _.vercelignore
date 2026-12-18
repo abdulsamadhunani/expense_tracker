@@ -1,0 +1,4 @@
+local_server.py
+expenses.json
+*.tmp
+__pycache__
