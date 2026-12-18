@@ -37,7 +37,11 @@ button.link.del{color:var(--bad)}
 .item{display:grid;grid-template-columns:4px 1fr auto auto;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid var(--line)}
 .item .rule{align-self:stretch;border-radius:2px}
 .item .d{font-weight:500}.item .m{color:var(--mute);font-size:13px}
-.amt{font-weight:600;text-align:right;min-width:72px}.amt small{display:block;font-weight:400;color:var(--mute);font-size:12px}.item .bar{max-width:240px}.amt.hi{color:var(--bad)}
+.amt{font-weight:600;text-align:right;min-width:72px}.amt small{display:block;font-weight:400;color:var(--mute);font-size:12px}.item .bar{max-width:240px}
+#wallet{margin-bottom:16px}.bal{font:600 30px/1.1 Georgia,serif;margin:4px 0 10px}.bal.low{color:var(--bad)}
+.lowmsg{background:#fdecea;color:var(--bad);border-radius:6px;padding:8px 10px;font-size:13px;margin:0 0 10px}
+.note{color:var(--mute);font-size:12px;margin:8px 0 0}
+dialog{border:0;border-radius:10px;padding:22px;max-width:360px}dialog::backdrop{background:rgba(20,32,43,.5)}.amt.hi{color:var(--bad)}
 .empty{color:var(--mute);padding:24px 0;text-align:center}
 @media(prefers-reduced-motion:no-preference){button{transition:opacity .15s}button:hover{opacity:.85}}
 </style>
@@ -62,6 +66,15 @@ button.link.del{color:var(--bad)}
 
 <div class="grid">
   <aside>
+    <div class="panel" id="wallet">
+      <h2>Balance</h2>
+      <div class="bal" id="bal">Not set</div>
+      <p class="lowmsg" id="lowMsg" role="alert" hidden></p>
+      <div class="row"><input id="walletAmt" inputmode="decimal" placeholder="Amount" aria-label="Balance amount" autocomplete="off"><button type="button" id="addMoney">Add money</button></div>
+      <button type="button" class="link" id="setBal" style="padding-left:0">Set exact balance</button>
+      <p id="walletErr" style="color:var(--bad);font-size:13px;margin:4px 0 0;min-height:1.2em"></p>
+      <p class="note">Expenses you add after setting a balance are deducted automatically. Deleting or editing one adjusts it back.</p>
+    </div>
     <div class="panel">
       <h2 id="formTitle">Add expense</h2>
       <form id="f">
@@ -78,6 +91,7 @@ button.link.del{color:var(--bad)}
   <section class="panel"><h2>Expenses <small style="font-weight:400;color:var(--mute)">(% = share of the total above)</small></h2><div id="list"></div></section>
 </div>
 </main>
+<dialog id="warn"><h2 style="margin:0 0 8px">Low balance warning</h2><p id="warnText"></p><form method="dialog"><button>OK</button></form></dialog>
 
 <script>
 const $ = s => document.querySelector(s);
@@ -102,6 +116,35 @@ function validate(e){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(e.date)) return "Enter a valid date.";
   return null;
 }
+
+/* Wallet: balance lives in this browser (localStorage). "counted" = expense IDs already deducted. */
+const LOW = 1000;
+const Wallet = {
+  data: {balance:null, counted:[]},
+  load(){ try{ const d=JSON.parse(localStorage.getItem("wallet")||"null"); if(d && typeof d.balance==="number" && Array.isArray(d.counted)) this.data=d; }catch(_){} },
+  save(){ try{ localStorage.setItem("wallet",JSON.stringify(this.data)); }catch(_){} },
+  on(){ return this.data.balance!==null; },
+  adjust(n){ this.data.balance = Math.round((this.data.balance+n)*100)/100; }
+};
+function renderWallet(){
+  const on=Wallet.on(), b=Wallet.data.balance, low=on && b<LOW;
+  $("#bal").textContent = on ? fmt(b) : "Not set";
+  $("#bal").classList.toggle("low",low);
+  $("#lowMsg").hidden = !low;
+  if(low) $("#lowMsg").textContent = b<0 ? "Overspent: you have spent "+fmt(-b)+" more than the balance you added." : "Low balance: less than "+fmt(LOW)+" left.";
+}
+function warn(){
+  const b=Wallet.data.balance;
+  $("#warnText").textContent = (b<0 ? "You have overspent. Balance: " : "Your balance is low: ")+fmt(b)+". Add money or slow down spending.";
+  $("#warn").showModal();
+}
+function walletInput(allowZero){
+  const v=Math.round(parseFloat($("#walletAmt").value.replace(/,/g,""))*100)/100;
+  if(!(allowZero ? v>=0 : v>0) || v>1e9){ $("#walletErr").textContent = allowZero ? "Enter 0 or more." : "Enter an amount greater than 0."; return null; }
+  $("#walletErr").textContent=""; return v;
+}
+$("#addMoney").onclick = () => { const v=walletInput(false); if(v===null) return; if(!Wallet.on()) Wallet.data.balance=0; Wallet.adjust(v); Wallet.save(); $("#walletAmt").value=""; renderWallet(); };
+$("#setBal").onclick = () => { const v=walletInput(true); if(v===null) return; Wallet.data.balance=v; Wallet.save(); $("#walletAmt").value=""; renderWallet(); };
 
 /* Storage: uses the Python backend (/api) when present, otherwise the browser's localStorage.
    On Vercel (static) there is no backend, so data lives in the visitor's browser. */
@@ -275,9 +318,16 @@ $("#f").addEventListener("submit", async ev=>{
   const e={amount:Math.round(parseFloat($("#amount").value.replace(/,/g,""))*100)/100,
            category:($("#category").value==="__new__"?$("#newCat").value:$("#category").value).trim().toLowerCase(), description:$("#desc").value.trim(), date:$("#date").value};
   const err=validate(e); if(err){ $("#err").textContent=err; return; }
-  try{ editId ? await Store.update(editId,e) : await Store.add(e); }
+  const wasEdit=editId, old=wasEdit ? items.find(x=>x.id===wasEdit) : null;
+  try{ wasEdit ? await Store.update(wasEdit,e) : await Store.add(e); }
   catch(x){ $("#err").textContent=x.message; return; }
-  resetForm(); populateCats(); fillMonths(); render();
+  if(Wallet.on()){
+    if(wasEdit){ if(Wallet.data.counted.includes(wasEdit)) Wallet.adjust(old.amount-e.amount); }
+    else { const a=items[items.length-1]; Wallet.data.counted.push(a.id); Wallet.adjust(-a.amount); }
+    Wallet.save();
+  }
+  resetForm(); populateCats(); fillMonths(); render(); renderWallet();
+  if(Wallet.on() && Wallet.data.balance<LOW) warn();
 });
 
 $("#cancel").onclick = resetForm;
@@ -292,12 +342,15 @@ $("#list").addEventListener("click", async ev=>{
     $("#amount").focus(); window.scrollTo({top:0,behavior:"smooth"});
   }
   if(del && confirm("Delete this expense?")){
+    const old=items.find(x=>x.id==del);
     try{ await Store.remove(+del); }catch(x){ $("#err").textContent=x.message; return; }
-    if(editId==del) resetForm(); fillMonths(); render();
+    if(Wallet.on() && Wallet.data.counted.includes(old.id)){ Wallet.adjust(old.amount); Wallet.data.counted=Wallet.data.counted.filter(i=>i!==old.id); Wallet.save(); }
+    if(editId==del) resetForm(); fillMonths(); render(); renderWallet();
   }
 });
 
-Store.init().then(()=>{ resetForm(); fillMonths(); render(); });
+Wallet.load();
+Store.init().then(()=>{ resetForm(); fillMonths(); render(); renderWallet(); });
 </script>
 </body>
 </html>
