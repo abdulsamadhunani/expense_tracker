@@ -13,7 +13,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 DATA_FILE = os.path.join(BASE, "expenses.json")
-CATEGORIES = {"food", "transport", "bills", "shopping", "health", "other"}
+CATEGORY_PATTERN = re.compile(r"[a-z0-9 &-]{1,20}")
 
 
 def load():
@@ -45,8 +45,8 @@ def clean(payload):
     if not (0 < amount <= 1_000_000_000):
         return None, "Amount must be greater than 0."
     category = str(payload.get("category", "")).lower()
-    if category not in CATEGORIES:
-        return None, "Unknown category."
+    if not CATEGORY_PATTERN.fullmatch(category):
+        return None, "Category: 1-20 letters, numbers, spaces, & or -."
     description = str(payload.get("description", "")).strip()
     if not description or len(description) > 60:
         return None, "Description must be 1-60 characters."
